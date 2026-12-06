@@ -1,0 +1,150 @@
+<!doctype html>
+<html lang="lt">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Slaptasis Kalėdų Senelis</title>
+<style>
+  body{font-family:system-ui,sans-serif;max-width:32rem;margin:2rem auto;padding:0 1rem;background:#fdf6ec;color:#222}
+  h1{color:#b3202a;font-size:1.6rem}
+  textarea{width:100%;height:10rem;font:inherit;padding:.5rem;box-sizing:border-box;border-radius:.5rem}
+  button{font:inherit;padding:.6rem 1rem;margin:.25rem 0;border:0;border-radius:.5rem;background:#1f6f43;color:#fff;cursor:pointer}
+  button.done{background:#888}
+  #lang{position:absolute;top:1rem;right:1rem;background:#b3202a}
+  .big{font-size:2.2rem;font-weight:bold;color:#b3202a;margin:1rem 0}
+  .err{color:#b3202a}
+  ul{padding:0}li{list-style:none}
+</style>
+</head>
+<body>
+<button id="lang"></button>
+<main id="app"></main>
+<script>
+const T = {
+  lt: {
+    title: '🎅 Slaptasis Kalėdų Senelis',
+    intro: 'Įrašyk dalyvių vardus, po vieną eilutėje. Traukiama tavo naršyklėje – rezultato nematysi.',
+    draw: 'Traukti', min: 'Reikia bent 3 skirtingų vardų.', dup: 'Vardai kartojasi: ',
+    links: 'Nusiųsk kiekvienam jo asmeninę nuorodą. Pats jų neatidaryk!',
+    send: 'Kopijuoti nuorodą: ', done: 'Nukopijuota ✓ ', again: 'Traukti iš naujo',
+    hi: 'Labas, ', reveal: 'Parodyti, kam dovanoju 🎁', gives: 'Tu dovanoji:',
+    bad: 'Nuoroda neteisinga.', other: 'EN'
+  },
+  en: {
+    title: '🎅 Secret Santa',
+    intro: "Enter participant names, one per line. The draw happens in your browser – you won't see the result.",
+    draw: 'Draw', min: 'Need at least 3 different names.', dup: 'Duplicate names: ',
+    links: "Send each person their own link. Don't open them yourself!",
+    send: 'Copy link: ', done: 'Copied ✓ ', again: 'Draw again',
+    hi: 'Hi, ', reveal: "Show who I'm giving to 🎁", gives: 'You are giving a gift to:',
+    bad: 'This link is invalid.', other: 'LT'
+  }
+};
+const store = (() => { try { return localStorage; } catch { return {}; } })(); // blocked in some private modes
+let lang = store.santaLang || 'lt';
+const t = k => T[lang][k];
+const state = { names: '', pairs: null };
+
+// ponytail: XOR obfuscation, not encryption – hides the name from a glance, not from a determined peeker. V2 server fixes that.
+const b64 = bytes => btoa(String.fromCharCode(...bytes)).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
+const unb64 = s => Uint8Array.from(atob(s.replace(/-/g, '+').replace(/_/g, '/')), c => c.charCodeAt(0));
+function encode(from, to) {
+  // Pad so link length doesn't hint at the name's length.
+  const json = new TextEncoder().encode(JSON.stringify([from, to]));
+  const data = new Uint8Array(Math.max(160, json.length)).fill(32); // 32 = space, JSON.parse ignores it
+  data.set(json);
+  const key = crypto.getRandomValues(new Uint8Array(8));
+  return b64([...key, ...data.map((b, i) => b ^ key[i % 8])]);
+}
+function decode(s) {
+  const raw = unb64(s), key = raw.slice(0, 8);
+  return JSON.parse(new TextDecoder().decode(raw.slice(8).map((b, i) => b ^ key[i % 8])));
+}
+
+function shuffle(names) {
+  const a = [...names];
+  for (let i = a.length - 1; i > 0; i--) {
+    const j = crypto.getRandomValues(new Uint32Array(1))[0] % (i + 1);
+    [a[i], a[j]] = [a[j], a[i]];
+  }
+  return a;
+}
+// Reshuffle until nobody drew themselves: every valid draw is equally likely (~3 tries on average).
+function draw(names) {
+  let a;
+  do a = shuffle(names); while (a.some((n, i) => n === names[i]));
+  return names.map((n, i) => [n, a[i]]);
+}
+
+function el(tag, text, props = {}) {
+  const e = Object.assign(document.createElement(tag), props);
+  if (text != null) e.textContent = text;
+  return e;
+}
+
+function organizer() {
+  app.append(el('h1', t('title')));
+  if (!state.pairs) {
+    app.append(el('p', t('intro')));
+    const ta = el('textarea', null, { value: state.names, placeholder: 'Jonas\nRūta\nMama\nTėtis' });
+    const err = el('p', null, { className: 'err' });
+    const btn = el('button', t('draw'), { onclick() {
+      state.names = ta.value;
+      const names = ta.value.split('\n').map(s => s.trim()).filter(Boolean);
+      const dups = names.filter((n, i) => names.findIndex(m => m.toLowerCase() === n.toLowerCase()) !== i);
+      if (dups.length) return err.textContent = t('dup') + [...new Set(dups)].join(', ');
+      if (names.length < 3) return err.textContent = t('min');
+      state.pairs = draw(names);
+      render();
+    }});
+    app.append(ta, el('br'), btn, err);
+    return;
+  }
+  app.append(el('p', t('links')));
+  const base = location.href.split('#')[0];
+  const ul = el('ul');
+  for (const [from, to] of state.pairs) {
+    const url = base + '#s=' + encode(from, to);
+    const li = el('li');
+    const b = el('button', t('send') + from, { async onclick() {
+      try {
+        await navigator.clipboard.writeText(url);
+      } catch {
+        // Clipboard blocked: show the link so it can be copied by hand.
+        const box = el('input', null, { value: url, readOnly: true, style: 'width:100%' });
+        li.append(box);
+        box.select();
+      }
+      b.textContent = t('done') + from;
+      b.className = 'done';
+    }});
+    li.append(b); ul.append(li);
+  }
+  app.append(ul, el('button', t('again'), { onclick() { state.pairs = null; render(); } }));
+}
+
+function reveal(code) {
+  let from, to;
+  try { [from, to] = decode(code); } catch { return app.append(el('p', t('bad'), { className: 'err' })); }
+  app.append(el('h1', t('title')), el('p', t('hi') + from + '!'));
+  const btn = el('button', t('reveal'), { onclick() {
+    btn.replaceWith(el('p', t('gives')), el('div', to, { className: 'big' }));
+  }});
+  app.append(btn);
+}
+
+const langBtn = document.getElementById('lang');
+langBtn.onclick = () => { lang = lang === 'lt' ? 'en' : 'lt'; store.santaLang = lang; render(); };
+
+function render() {
+  app.replaceChildren();
+  document.documentElement.lang = lang;
+  document.title = t('title').replace('🎅 ', '');
+  langBtn.textContent = t('other');
+  const m = location.hash.match(/^#s=(.+)/);
+  m ? reveal(m[1]) : organizer();
+}
+render();
+</script>
+</body>
+</html>
