@@ -28,7 +28,8 @@ const T = {
     links: 'Nusiųsk kiekvienam jo asmeninę nuorodą. Pats jų neatidaryk!',
     send: 'Kopijuoti nuorodą: ', done: 'Nukopijuota ✓ ', again: 'Traukti iš naujo',
     hi: 'Labas, ', reveal: 'Parodyti, kam dovanoju 🎁', gives: 'Tu dovanoji:',
-    bad: 'Nuoroda neteisinga.', other: 'EN'
+    bad: 'Nuoroda neteisinga.', other: 'EN', code: 'Traukimo kodas: ',
+    save: 'Išsisaugok šio puslapio adresą (žymę): atidaręs jį vėl matysi šias nuorodas. Niekam jo nesiųsk – jame visas traukimas!'
   },
   en: {
     title: '🎅 Secret Santa',
@@ -37,21 +38,22 @@ const T = {
     links: "Send each person their own link. Don't open them yourself!",
     send: 'Copy link: ', done: 'Copied ✓ ', again: 'Draw again',
     hi: 'Hi, ', reveal: "Show who I'm giving to 🎁", gives: 'You are giving a gift to:',
-    bad: 'This link is invalid.', other: 'LT'
+    bad: 'This link is invalid.', other: 'LT', code: 'Draw code: ',
+    save: "Bookmark this page's address: opening it again brings back these links. Don't send it to anyone – it contains the whole draw!"
   }
 };
 const store = (() => { try { return localStorage; } catch { return {}; } })(); // blocked in some private modes
 let lang = store.santaLang || 'lt';
 const t = k => T[lang][k];
-const state = { names: '', pairs: null };
+const state = { names: '', pairs: null, code: null };
 
 // ponytail: XOR obfuscation, not encryption – hides the name from a glance, not from a determined peeker. V2 server fixes that.
 const b64 = bytes => btoa(String.fromCharCode(...bytes)).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
 const unb64 = s => Uint8Array.from(atob(s.replace(/-/g, '+').replace(/_/g, '/')), c => c.charCodeAt(0));
-function encode(from, to) {
+function encode(value, minLen = 0) {
   // Pad so link length doesn't hint at the name's length.
-  const json = new TextEncoder().encode(JSON.stringify([from, to]));
-  const data = new Uint8Array(Math.max(160, json.length)).fill(32); // 32 = space, JSON.parse ignores it
+  const json = new TextEncoder().encode(JSON.stringify(value));
+  const data = new Uint8Array(Math.max(minLen, json.length)).fill(32); // 32 = space, JSON.parse ignores it
   data.set(json);
   const key = crypto.getRandomValues(new Uint8Array(8));
   return b64([...key, ...data.map((b, i) => b ^ key[i % 8])]);
@@ -76,6 +78,11 @@ function draw(names) {
   return names.map((n, i) => [n, a[i]]);
 }
 
+// 4 chars from 32 easy-to-read symbols (no 0/O, 1/I): byte % 32 has no bias.
+const makeCode = () => [...crypto.getRandomValues(new Uint8Array(4))]
+  .map(b => 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789'[b % 32]).join('');
+const setHash = h => history.replaceState(null, '', location.pathname + location.search + h);
+
 function el(tag, text, props = {}) {
   const e = Object.assign(document.createElement(tag), props);
   if (text != null) e.textContent = text;
@@ -95,16 +102,18 @@ function organizer() {
       if (dups.length) return err.textContent = t('dup') + [...new Set(dups)].join(', ');
       if (names.length < 3) return err.textContent = t('min');
       state.pairs = draw(names);
+      state.code = makeCode();
+      setHash('#a=' + encode([state.code, state.pairs])); // admin address: refresh/bookmark restores the draw
       render();
     }});
     app.append(ta, el('br'), btn, err);
     return;
   }
-  app.append(el('p', t('links')));
+  app.append(el('p', t('code') + state.code, { className: 'big' }), el('p', t('links')), el('p', t('save'), { className: 'err' }));
   const base = location.href.split('#')[0];
   const ul = el('ul');
   for (const [from, to] of state.pairs) {
-    const url = base + '#s=' + encode(from, to);
+    const url = base + '#s=' + encode([state.code, from, to], 160);
     const li = el('li');
     const b = el('button', t('send') + from, { async onclick() {
       try {
@@ -120,13 +129,15 @@ function organizer() {
     }});
     li.append(b); ul.append(li);
   }
-  app.append(ul, el('button', t('again'), { onclick() { state.pairs = null; render(); } }));
+  app.append(ul, el('button', t('again'), { onclick() { state.pairs = state.code = null; setHash(''); render(); } }));
 }
 
 function reveal(code) {
-  let from, to;
-  try { [from, to] = decode(code); } catch { return app.append(el('p', t('bad'), { className: 'err' })); }
+  let v;
+  try { v = decode(code); } catch { return app.append(el('p', t('bad'), { className: 'err' })); }
+  const [drawCode, from, to] = v.length === 3 ? v : [null, ...v]; // older links had no code
   app.append(el('h1', t('title')), el('p', t('hi') + from + '!'));
+  if (drawCode) app.append(el('p', t('code') + drawCode));
   const btn = el('button', t('reveal'), { onclick() {
     btn.replaceWith(el('p', t('gives')), el('div', to, { className: 'big' }));
   }});
@@ -144,6 +155,9 @@ function render() {
   const m = location.hash.match(/^#s=(.+)/);
   m ? reveal(m[1]) : organizer();
 }
+const admin = location.hash.match(/^#a=(.+)/);
+if (admin) try { [state.code, state.pairs] = decode(admin[1]); } catch { setHash(''); }
+window.onhashchange = () => location.reload(); // pasted another link into the same tab
 render();
 </script>
 </body>
